@@ -26,3 +26,11 @@ func NewClientCredentialsProvider(config *AuthConfig) *ClientCredentialsProvider
 func (p *ClientCredentialsProvider) GetClient(ctx context.Context) (*http.Client, error) {
 	return p.c2config.Client(ctx), nil
 }
+
+func (p *ClientCredentialsProvider) GetToken(ctx context.Context) (*Token, error) {
+	token, err := p.c2config.Token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &Token{O2token: token}, nil
+}
