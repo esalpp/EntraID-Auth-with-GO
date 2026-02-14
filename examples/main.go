@@ -5,23 +5,49 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"time"
 
-	"simple-entraid/auth"
+	"github.com/esalpp/EntraID-Auth-with-GO/auth"
 )
 
 var provider *auth.Provider
 var clientCredentialsProvider *auth.ClientCredentialsProvider
 
+type TokenState struct {
+	AuthCodeExpiry   time.Time
+	ClientCredExpiry time.Time
+}
+
+func (t *TokenState) AuthCodeValid() bool {
+	return !t.AuthCodeExpiry.IsZero() && time.Now().Before(t.AuthCodeExpiry)
+}
+
+func (t *TokenState) ClientCredValid() bool {
+	return !t.ClientCredExpiry.IsZero() && time.Now().Before(t.ClientCredExpiry)
+}
+
+var tokenState = &TokenState{}
+
 func main() {
 	http.HandleFunc("/", handleHome)
-	http.HandleFunc("/configure", handleConfigure)
-	http.HandleFunc("/login", handleLogin)
-	http.HandleFunc("/callback", handleCallback)
-	http.HandleFunc("/clientcredentials", handleClientCredentials)
-	http.HandleFunc("/reset", handleReset)
+	http.HandleFunc("/configure", handleConfigure)                 // user input
+	http.HandleFunc("/login", handleLogin)                         // get auth url
+	http.HandleFunc("/callback", handleCallback)                   // get auth token
+	http.HandleFunc("/clientcredentials", handleClientCredentials) // get client credentials token
+	http.HandleFunc("/reset", handleReset)                         // reset configuration
 
 	log.Println("Server running on http://localhost:8080")
 	http.ListenAndServe(":8080", nil)
+}
+
+func tokenStatus(expiry time.Time) string {
+	if expiry.IsZero() {
+		return "No token yet"
+	}
+	if time.Now().After(expiry) {
+		return fmt.Sprintf("Expired at %s", expiry.Format("15:04:05"))
+	}
+	return fmt.Sprintf("Valid until %s", expiry.Format("15:04:05"))
 }
 
 func handleHome(w http.ResponseWriter, r *http.Request) {
@@ -57,28 +83,28 @@ func handleHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Configured — show both options
-	html := `
+	fmt.Fprintf(w, `
 		<html>
 		<body>
 			<h1>Auth Test</h1>
 
 			<h3>Authorization Code Flow (3-legged)</h3>
 			<p>User logs in and grants permission. Accesses data on their behalf.</p>
+			<p>Token: %s</p>
 			<a href="/login">Login with Microsoft</a>
 
 			<br><br><hr>
 
 			<h3>Client Credentials Flow</h3>
 			<p>App acts as itself. No user login. Accesses application-level data.</p>
+			<p>Token: %s</p>
 			<a href="/clientcredentials">Run Client Credentials</a>
 
 			<br><br><hr>
 			<a href="/reset">Reset Configuration</a>
 		</body>
 		</html>
-	`
-	fmt.Fprint(w, html)
+	`, tokenStatus(tokenState.AuthCodeExpiry), tokenStatus(tokenState.ClientCredExpiry))
 }
 
 func handleConfigure(w http.ResponseWriter, r *http.Request) {
@@ -125,8 +151,14 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Skip Microsoft login if we already have a valid token
+	if tokenState.AuthCodeValid() {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+
 	url := provider.GetAuthURL("state")
-	provider.Redirect(w, r, url)
+	http.Redirect(w, r, url, http.StatusFound)
 }
 
 func handleCallback(w http.ResponseWriter, r *http.Request) {
@@ -138,6 +170,8 @@ func handleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to get tokens: %v", err), http.StatusInternalServerError)
 		return
 	}
+	// Store expiry
+	tokenState.AuthCodeExpiry = token.O2token.Expiry
 
 	client := provider.Client(ctx, token)
 	resp, err := client.O2client.Get("https://graph.microsoft.com/v1.0/me")
@@ -163,6 +197,17 @@ func handleClientCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := context.Background()
+
+	// Only fetch a new token if the existing one is expired
+	if !tokenState.ClientCredValid() {
+		token, err := clientCredentialsProvider.GetToken(ctx)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Failed to get token: %v", err), http.StatusInternalServerError)
+			return
+		}
+		tokenState.ClientCredExpiry = token.O2token.Expiry
+	}
+
 	client, err := clientCredentialsProvider.GetClient(ctx)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Failed to get client: %v", err), http.StatusInternalServerError)
@@ -189,13 +234,14 @@ func handleClientCredentials(w http.ResponseWriter, r *http.Request) {
 func handleReset(w http.ResponseWriter, r *http.Request) {
 	provider = nil
 	clientCredentialsProvider = nil
+	tokenState = &TokenState{}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func callbackURL(r *http.Request) string {
-    scheme := "http"
-    if r.TLS != nil {
-        scheme = "https"
-    }
-    return scheme + "://" + r.Host + "/callback"
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + "/callback"
 }

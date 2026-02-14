@@ -1,4 +1,4 @@
-module simple-entraid
+module github.com/esalpp/EntraID-Auth-with-GO
 
 go 1.25.7
 

@@ -62,7 +62,3 @@ func (p *Provider) Client(ctx context.Context, token *Token) *Client {
 		O2client: p.o2config.Client(ctx, token.O2token),
 	}
 }
-
-func (p *Provider) Redirect(w http.ResponseWriter, r *http.Request, url string) {
-	http.Redirect(w, r, url, http.StatusFound)
-}
