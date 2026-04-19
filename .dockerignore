@@ -1,0 +1,4 @@
+# Ignore the Go build cache
+*.log
+*.env
+*.DS_Store
